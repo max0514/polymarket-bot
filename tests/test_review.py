@@ -20,7 +20,7 @@ from arb.registry import PairStatus, approve, verify_candidate
 from arb.review import PairReview, TermRow, TermStatus, review_pair
 from arb.verification import Failure
 from tests.test_registry import proposed
-from tests.test_verification import market
+from tests.test_verification import GAME_SILENCE, market, series
 
 
 def review(**polymarket_overrides: object) -> PairReview:
@@ -93,12 +93,11 @@ class TestTheReviewAgreesWithTheGate:
         flagged = {r.field for r in view.rows if r.status is not TermStatus.AGREES}
         assert flagged == {"void_rule", "overtime_rule"}
 
-    def test_a_pair_the_rules_reject_cannot_be_approved_from_the_view(self) -> None:
-        """The screen offers no override. Severity judgements made under time
-        pressure are exactly what the deterministic layer exists to prevent."""
+    def test_a_rules_rejected_pair_requires_the_override_action(self) -> None:
         view = review(void_rule="Void never")
 
         assert view.can_approve is False
+        assert view.can_override is True
 
     def test_a_verified_pair_is_approvable(self) -> None:
         assert review().can_approve is True
@@ -291,3 +290,37 @@ class TestEventLinks:
 
         assert view.kalshi_event_url == "https://kalshi.com/terms/KXNFLGAME"
         assert view.polymarket_event_url == "https://polymarket.com/rules/0xabc"
+
+
+class TestCategoryScopedRows:
+    """The view and the gate share one notion of inapplicability.
+
+    `review_pair` renders the rows from the same optional-field set the gate
+    just verified with, so a row can never read as inapplicable for a term the
+    rule layer counted as unverifiable.
+    """
+
+    def sports_pair_silent_on_threshold(self, category: str = "sports") -> PairReview:
+        return review_pair(
+            replace(
+                proposed(),
+                category=category,
+                kalshi=series(**GAME_SILENCE),
+                polymarket=market(**GAME_SILENCE),
+            )
+        )
+
+    def test_the_rows_read_as_inapplicable_for_a_sports_pair(self) -> None:
+        view = self.sports_pair_silent_on_threshold()
+
+        assert view.verified is True
+        for field in ("threshold", "settling_release"):
+            assert row(view, field).status is TermStatus.AGREES
+            assert row(view, field).kalshi == "not stated - treated as not applicable"
+
+    def test_the_same_rows_read_as_unstated_outside_sports(self) -> None:
+        view = self.sports_pair_silent_on_threshold(category="economics")
+
+        assert view.verified is False
+        assert row(view, "threshold").status is TermStatus.UNSTATED
+        assert row(view, "settling_release").status is TermStatus.UNSTATED

@@ -16,6 +16,10 @@ from pathlib import Path
 from arb.domain import Level
 from arb.events import BookUpdate, Event, Settlement, Timer
 from arb.registry import PairCandidate, approve, verify_candidate
+from arb.shell.candidate_lifecycle import (
+    CandidateLifecycle,
+    InMemoryCandidateStore,
+)
 from arb.shell.event_log import EventLog
 from arb.shell.ingest import BookMessage, IngestionPipeline, RecordedSource
 from arb.shell.normalise import kalshi_snapshot, polymarket_snapshot
@@ -327,40 +331,49 @@ class TestCalibrationFeedback:
     function will not be there in six months when the curve is wanted.
     """
 
-    def runtime_holding(self, tmp_path: Path) -> tuple[Runtime, PairCandidate]:
+    def runtime_holding(
+        self, tmp_path: Path
+    ) -> tuple[Runtime, CandidateLifecycle]:
         candidate = approve(verify_candidate(proposed()), operator="max", at_ms=2_000)
+        store = InMemoryCandidateStore(
+            [replace(candidate, pair_id=b.PAIR_ID)]
+        )
+        lifecycle = CandidateLifecycle(store, lambda: 2_000)
         state = holding()
         runtime = Runtime(
             state,
             decisions=DecisionStore(tmp_path / "decisions.sqlite"),
             event_log=EventLog(tmp_path / "events.jsonl"),
-            candidates={b.PAIR_ID: replace(candidate, pair_id=b.PAIR_ID)},
+            candidate_lifecycle=lifecycle,
         )
-        return runtime, candidate
+        return runtime, lifecycle
 
     def test_a_clean_settlement_labels_the_candidate(self, tmp_path: Path) -> None:
-        runtime, _ = self.runtime_holding(tmp_path)
+        runtime, candidates = self.runtime_holding(tmp_path)
 
         runtime.handle(Settlement(b.PAIR_ID, "kalshi", Decimal("1"), 9_000))
         runtime.handle(Settlement(b.PAIR_ID, "polymarket", Decimal("0"), 9_000))
 
-        assert runtime.candidates[b.PAIR_ID].settled_identically is True
+        candidate = candidates.get(b.PAIR_ID)
+        assert candidate is not None and candidate.settled_identically is True
 
     def test_a_mismatched_settlement_labels_the_candidate_negatively(
         self, tmp_path: Path
     ) -> None:
-        runtime, _ = self.runtime_holding(tmp_path)
+        runtime, candidates = self.runtime_holding(tmp_path)
 
         runtime.handle(Settlement(b.PAIR_ID, "kalshi", Decimal("0"), 9_000))
         runtime.handle(Settlement(b.PAIR_ID, "polymarket", Decimal("0"), 9_000))
 
-        labelled = runtime.candidates[b.PAIR_ID]
+        labelled = candidates.get(b.PAIR_ID)
+        assert labelled is not None
         assert labelled.settled_identically is False
         assert labelled.as_record()["model_confidence"] == "0.90000000"
 
     def test_a_single_leg_settling_labels_nothing_yet(self, tmp_path: Path) -> None:
-        runtime, _ = self.runtime_holding(tmp_path)
+        runtime, candidates = self.runtime_holding(tmp_path)
 
         runtime.handle(Settlement(b.PAIR_ID, "kalshi", Decimal("1"), 9_000))
 
-        assert runtime.candidates[b.PAIR_ID].settled_identically is None
+        candidate = candidates.get(b.PAIR_ID)
+        assert candidate is not None and candidate.settled_identically is None

@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import urllib.error
 import urllib.request
 from typing import Any, TypeAlias
 
@@ -24,6 +25,7 @@ __all__ = [
     "KALSHI_WS_URL",
     "apply_kalshi_message",
     "fetch_mlb_markets",
+    "fetch_series_rules",
     "kalshi_auth_headers",
 ]
 
@@ -59,6 +61,74 @@ def fetch_mlb_markets(*, timeout_s: float = 15.0) -> list[dict[str, Any]]:
         if not cursor or not page.get("markets"):
             break
     return markets
+
+
+#: The series fields worth feeding the extractor, confirmed against the live
+#: KXMLBGAME payload on 2026-10-19. Note what is *not* here: the series
+#: endpoint carries no rules prose at all. It names the settlement sources -
+#: which is the one settlement fact it does state - and then links the
+#: rulebook as a PDF. That is why `series_rules_text` also reads from disk.
+#:
+#: Every name is optional. Kalshi documents this payload but does not contract
+#: to it, so a rename costs that field's text and nothing else.
+_SERIES_RULES_FIELDS: tuple[str, ...] = (
+    "settlement_sources",
+    "contract_terms_url",
+    "contract_url",
+)
+
+
+def fetch_series_rules(series_ticker: str, *, timeout_s: float = 15.0) -> str:
+    """The series rulebook prose Kalshi exposes over REST, or `""`.
+
+    A market's own `rules_primary` is a blurb: it names the winner condition
+    and the postponement window, and stops. The clauses that decide a tie or a
+    void sit in the series rulebook, so a pair verified against the blurb
+    alone was verified against the smaller document - which is how every MLB
+    pair came to be rejected for a tie-break rule that Kalshi had in fact
+    written down, just not there.
+
+    Returns `""` on any failure. A rulebook we could not read must leave the
+    candidate unverifiable, which it does - the terms simply go unstated -
+    rather than abort the propose cycle for every other pair in it.
+    """
+    url = f"{KALSHI_API_BASE}/series/{series_ticker}"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout_s) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as error:
+        logger.warning("series rules fetch failed (%s); continuing", error)
+        return ""
+
+    series = payload.get("series") if isinstance(payload, dict) else None
+    if not isinstance(series, dict):
+        logger.warning("series payload had no series object; continuing")
+        return ""
+    return "\n\n".join(
+        text
+        for field in _SERIES_RULES_FIELDS
+        if (text := _series_field_text(series.get(field)))
+    )
+
+
+def _series_field_text(value: Any) -> str:
+    """One series field as prose.
+
+    Kalshi mixes shapes across these fields - a string here, a list of
+    `{name, url}` objects for the settlement sources - so each is flattened
+    rather than assumed.
+    """
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        return "\n".join(
+            part for item in value if (part := _series_field_text(item))
+        )
+    if isinstance(value, dict):
+        return " - ".join(
+            str(value[key]) for key in ("name", "url") if value.get(key)
+        )
+    return ""
 
 
 def kalshi_auth_headers(

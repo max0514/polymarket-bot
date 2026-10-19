@@ -11,6 +11,11 @@ Two properties do the real work:
   agreement.
 * **Any divergence rejects outright.** No severity judgement, because severity
   judgements get made under time pressure and get made wrong.
+* **Inapplicability is category-specific.** A term a category's markets cannot
+  state - a numeric threshold on a game-winner market - would reject every
+  pair in the category if it were required, so `CATEGORY_OPTIONAL_FIELDS`
+  names those terms per category. Mutual silence there is agreement by
+  inapplicability; one-sided silence still rejects.
 
 Comparison is exact after conservative normalisation. Case and surrounding
 whitespace are presentation; anything beyond that is a difference in terms, and
@@ -23,6 +28,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from arb.contract_terms import (
+    COMPARED_TERM_SPECS,
+    OPTIONAL_FIELDS,
+    ContractTerms,
+    optional_fields,
+)
+
 __all__ = [
     "ContractTerms",
     "Failure",
@@ -31,6 +43,7 @@ __all__ = [
     "OPTIONAL_FIELDS",
     "Verdict",
     "normalise_term",
+    "optional_fields",
     "verify",
 ]
 
@@ -61,26 +74,6 @@ class Failure(Enum):
     #: could split a pair that agreed at publication.
     RELEASE_NOT_PINNED = "release_not_pinned"
     DIVERGENT_RELEASE_TIMESTAMP = "divergent_release_timestamp"
-
-
-@dataclass(frozen=True, slots=True)
-class ContractTerms:
-    """The machine-checkable part of a contract's settlement rules.
-
-    Every string field is optional because the real question this type asks is
-    "did the venue actually state this?" - and `None` is the answer that makes
-    the pair unverifiable rather than matched.
-    """
-
-    settlement_source: str | None
-    settling_release: str | None
-    settling_release_timestamp: str | None
-    revisable: bool
-    void_rule: str | None
-    postponement_rule: str | None
-    overtime_rule: str | None
-    threshold: str | None
-    tie_break_rule: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,79 +118,33 @@ class Verdict:
         }
 
 
-#: Fields compared one for one, with the failure raised for each outcome and
-#: whether silence on BOTH sides is tolerable. Declared as data so that adding
-#: a term is one line and cannot skip either check.
-#:
-#: The `required` flag is a deliberate refinement of the original blanket
-#: rule. For core fields, mutual silence means nothing was checked and the
-#: pair rejects. For overtime and tie-break, mutual silence usually means the
-#: concept does not exist in the sport (baseball cannot tie; extra innings are
-#: simply part of the result), and rejecting on it would make every real pair
-#: fail closed - turning the operator override into the normal path and
-#: destroying its signal. One-sided silence still rejects, and stated-but-
-#: different still rejects, on every field.
-#:
-#: MLB-ONLY ASSUMPTION, confirmed by the operator (2026-08-06): this global
-#: relaxation is safe because the collected universe is MLB, where ties do not
-#: exist. Before adding a league where they do (NFL regular-season games can
-#: tie), make optionality category-aware - mutual silence on tie-break for an
-#: NFL pair would be a real unchecked gap, not inapplicability.
-_COMPARED_FIELDS: tuple[tuple[str, Failure, Failure, bool], ...] = (
-    (
-        "settlement_source",
-        Failure.UNVERIFIABLE_SETTLEMENT_SOURCE,
-        Failure.DIVERGENT_SETTLEMENT_SOURCE,
-        True,
-    ),
-    (
-        "settling_release",
-        Failure.UNVERIFIABLE_SETTLING_RELEASE,
-        Failure.DIVERGENT_SETTLING_RELEASE,
-        True,
-    ),
-    ("void_rule", Failure.UNVERIFIABLE_VOID_RULE, Failure.DIVERGENT_VOID_RULE, True),
-    (
-        "postponement_rule",
-        Failure.UNVERIFIABLE_POSTPONEMENT_RULE,
-        Failure.DIVERGENT_POSTPONEMENT_RULE,
-        True,
-    ),
-    (
-        "overtime_rule",
-        Failure.UNVERIFIABLE_OVERTIME_RULE,
-        Failure.DIVERGENT_OVERTIME_RULE,
-        False,
-    ),
-    ("threshold", Failure.UNVERIFIABLE_THRESHOLD, Failure.DIVERGENT_THRESHOLD, True),
-    (
-        "tie_break_rule",
-        Failure.UNVERIFIABLE_TIE_BREAK_RULE,
-        Failure.DIVERGENT_TIE_BREAK_RULE,
-        False,
-    ),
-)
-
-#: Field names where mutual silence passes - shared with the review view so
-#: the screen and the gate cannot disagree about what a blank row means.
-OPTIONAL_FIELDS: frozenset[str] = frozenset(
-    name for name, _, _, required in _COMPARED_FIELDS if not required
-)
-
-
-def verify(kalshi: KalshiSeries, polymarket: PolymarketMarket) -> Verdict:
+def verify(
+    kalshi: KalshiSeries,
+    polymarket: PolymarketMarket,
+    *,
+    category: str = "",
+) -> Verdict:
     """Compare two contracts' terms and report every reason they do not match.
 
     Every failure is collected rather than short-circuiting on the first, so a
     reviewer sees the whole diff in one pass instead of one per review cycle.
+
+    `category` selects which terms the category's markets are incapable of
+    stating, and so where mutual silence is agreement by inapplicability
+    rather than a fact nobody checked. Omitting it gets the strictest set.
     """
     failures: list[Failure] = []
+    optional = optional_fields(category)
 
-    for field, unverifiable, divergent, required in _COMPARED_FIELDS:
-        left = normalise_term(getattr(kalshi.terms, field))
-        right = normalise_term(getattr(polymarket.terms, field))
+    for spec in COMPARED_TERM_SPECS:
+        if spec.unverifiable_failure is None or spec.divergent_failure is None:
+            raise AssertionError("directly compared terms require both failures")
+        unverifiable = Failure(spec.unverifiable_failure)
+        divergent = Failure(spec.divergent_failure)
+        left = normalise_term(getattr(kalshi.terms, spec.name))
+        right = normalise_term(getattr(polymarket.terms, spec.name))
         if left is None and right is None:
-            if required:
+            if spec.name not in optional:
                 failures.append(unverifiable)
         elif left is None or right is None:
             failures.append(unverifiable)

@@ -30,10 +30,12 @@ from arb.verification import KalshiSeries, PolymarketMarket, Verdict, verify
 
 __all__ = [
     "PairCandidate",
+    "CandidateAction",
     "PairStatus",
     "approve",
     "propose",
     "record_ground_truth",
+    "permitted_actions",
     "registry_from",
     "reject",
     "revoke",
@@ -48,6 +50,14 @@ class PairStatus(Enum):
     APPROVED = "approved"
     REJECTED_BY_OPERATOR = "rejected_by_operator"
     REVOKED = "revoked"
+
+
+class CandidateAction(Enum):
+    """An operator action permitted by the current Candidate facts."""
+
+    APPROVE = "approve"
+    OVERRIDE = "override"
+    REJECT = "reject"
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +156,9 @@ def propose(
 
 def verify_candidate(candidate: PairCandidate) -> PairCandidate:
     """Run the deterministic rule layer and route the candidate accordingly."""
-    verdict = verify(candidate.kalshi, candidate.polymarket)
+    verdict = verify(
+        candidate.kalshi, candidate.polymarket, category=candidate.category
+    )
     return replace(
         candidate,
         verdict=verdict,
@@ -156,6 +168,22 @@ def verify_candidate(candidate: PairCandidate) -> PairCandidate:
             else PairStatus.REJECTED_BY_RULES
         ),
     )
+
+
+def permitted_actions(candidate: PairCandidate) -> frozenset[CandidateAction]:
+    """Actions currently available after a fresh deterministic verification."""
+    if candidate.status not in (
+        PairStatus.PROPOSED,
+        PairStatus.AWAITING_APPROVAL,
+        PairStatus.REJECTED_BY_RULES,
+    ):
+        return frozenset()
+    verdict = verify(
+        candidate.kalshi, candidate.polymarket, category=candidate.category
+    )
+    if verdict.verified:
+        return frozenset({CandidateAction.APPROVE, CandidateAction.REJECT})
+    return frozenset({CandidateAction.OVERRIDE})
 
 
 def approve(

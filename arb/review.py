@@ -11,10 +11,9 @@ call. A row is marked as agreeing only when the rule layer also thinks so, so
 the operator can never be shown a green field that the gate is quietly
 rejecting.
 
-**The view offers no override.** `can_approve` is false for anything the rules
-rejected. The whole point of a deterministic rule layer is that severity
-judgements do not get made under time pressure, and a review screen with an
-"approve anyway" button is exactly where that discipline dies.
+**Overrides are explicit.** A rules-rejected Candidate has no normal approval
+action. It may expose a separately labelled override whose durable decision
+records every failure the operator overruled.
 """
 
 from __future__ import annotations
@@ -23,10 +22,18 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable, Sequence
 
-from arb.registry import PairCandidate, PairStatus
-from arb.verification import (
-    OPTIONAL_FIELDS,
+from arb.contract_terms import (
+    REVIEW_TERM_SPECS,
     ContractTerms,
+    optional_fields,
+)
+from arb.registry import (
+    CandidateAction,
+    PairCandidate,
+    PairStatus,
+    permitted_actions,
+)
+from arb.verification import (
     Failure,
     Verdict,
     normalise_term,
@@ -84,6 +91,7 @@ class PairReview:
     verified: bool
     failures: tuple[Failure, ...]
     rows: tuple[TermRow, ...]
+    actions: frozenset[CandidateAction]
     #: Each venue's resolution language, verbatim, for the reviewer to read
     #: against the parsed rows. Empty when it was not captured.
     kalshi_resolution: str = ""
@@ -98,25 +106,21 @@ class PairReview:
     @property
     def can_approve(self) -> bool:
         """Approvable only if the rules passed *and* nobody has decided yet."""
-        return self.verified and self.status in (
-            PairStatus.PROPOSED,
-            PairStatus.AWAITING_APPROVAL,
-        )
+        return CandidateAction.APPROVE in self.actions
+
+    @property
+    def can_override(self) -> bool:
+        return CandidateAction.OVERRIDE in self.actions
 
     @property
     def awaiting_decision(self) -> bool:
         """The operator can still act on this one."""
-        return self.status in (PairStatus.PROPOSED, PairStatus.AWAITING_APPROVAL)
+        return bool(self.actions)
 
     @property
     def blocked_by_rules(self) -> bool:
-        """The rule layer rejected it, so no operator action is available.
-
-        Still shown, because a reviewer needs to see *what* was rejected in
-        order to go and fix the terms at source - but there is nothing to
-        click.
-        """
-        return self.status is PairStatus.REJECTED_BY_RULES
+        """The Candidate requires the explicit audited override path."""
+        return self.can_override
 
     @property
     def blocking_rows(self) -> tuple[TermRow, ...]:
@@ -130,19 +134,6 @@ class PairReview:
         return f" by {self.operator}{note}"
 
 
-#: Field, and the words a reviewer would use for it. The labels matter: someone
-#: comparing contract terms under time pressure is reading the terms, not the
-#: schema.
-_LABELS: tuple[tuple[str, str], ...] = (
-    ("settlement_source", "Settlement source"),
-    ("settling_release", "Settling release"),
-    ("threshold", "Threshold"),
-    ("tie_break_rule", "Tie-break"),
-    ("void_rule", "Void policy"),
-    ("postponement_rule", "Postponement"),
-    ("overtime_rule", "Overtime"),
-)
-
 _NOT_REVISABLE = "not revisable - no pin needed"
 
 
@@ -153,13 +144,24 @@ def review_pair(candidate: PairCandidate) -> PairReview:
     read. Promoting a candidate is `verify_candidate`, and keeping the two
     separate means opening a review screen cannot change what is tradeable.
     """
-    verdict = verify(candidate.kalshi, candidate.polymarket)
+    verdict = verify(
+        candidate.kalshi, candidate.polymarket, category=candidate.category
+    )
     kalshi_terms = candidate.kalshi.terms
     polymarket_terms = candidate.polymarket.terms
+    # The same set the gate just used, so the view cannot call a row
+    # inapplicable that the gate counted as unverifiable.
+    optional = optional_fields(candidate.category)
 
     rows = tuple(
-        _term_row(field, label, kalshi_terms, polymarket_terms)
-        for field, label in _LABELS
+        _term_row(
+            spec.name,
+            spec.review_label,
+            kalshi_terms,
+            polymarket_terms,
+            optional=optional,
+        )
+        for spec in REVIEW_TERM_SPECS
     ) + (_release_row(kalshi_terms, polymarket_terms, verdict),)
 
     return PairReview(
@@ -177,6 +179,7 @@ def review_pair(candidate: PairCandidate) -> PairReview:
         verified=verdict.verified,
         failures=verdict.failures,
         rows=rows,
+        actions=permitted_actions(candidate),
         kalshi_resolution=candidate.kalshi.resolution_text,
         polymarket_resolution=candidate.polymarket.resolution_text,
         kalshi_event_url=(
@@ -211,11 +214,16 @@ def _tier(view: PairReview) -> int:
 
 
 def _term_row(
-    field: str, label: str, kalshi: ContractTerms, polymarket: ContractTerms
+    field: str,
+    label: str,
+    kalshi: ContractTerms,
+    polymarket: ContractTerms,
+    *,
+    optional: frozenset[str],
 ) -> TermRow:
     left = getattr(kalshi, field)
     right = getattr(polymarket, field)
-    if left is None and right is None and field in OPTIONAL_FIELDS:
+    if left is None and right is None and field in optional:
         # Mutual silence on an inapplicability field passes the gate, so the
         # row must read as agreement - a warning row the gate ignores would
         # teach the reviewer that warnings mean nothing.

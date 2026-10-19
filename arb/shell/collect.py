@@ -32,7 +32,6 @@ are the books for the pair's complementary outcome.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -43,55 +42,52 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from arb.config import Config
+from arb.contract_terms import empty_contract_terms
 from arb.domain import MatchedPair
 from arb.events import Timer
 from arb.pricing import FeeSchedule
-from arb.registry import propose, verify_candidate
+from arb.registry import propose
 from arb.shell.candidates import CandidateStore
+from arb.shell.candidate_lifecycle import CandidateLifecycle
 from arb.shell.event_log import EventLog
 from arb.shell.extract import ExtractorConfig, extract_terms
-from arb.shell.ingest import BookMessage, IngestionPipeline
-from arb.shell.kalshi_client import (
-    KALSHI_WS_URL,
-    apply_kalshi_message,
-    fetch_mlb_markets,
-    kalshi_ws_headers,
+from arb.shell.ingest import IngestionPipeline
+from arb.shell.kalshi_client import fetch_mlb_markets, fetch_series_rules
+from arb.shell.live_books import (
+    KalshiBookSource,
+    PolymarketBookSource,
+    feed_async,
 )
-from arb.shell.kalshi_client import subscribe_command as kalshi_subscribe
 from arb.shell.mlb_matcher import GamePairing, match_games
-from arb.shell.polymarket_client import (
-    POLYMARKET_WS_URL,
-    apply_polymarket_message,
-    fetch_mlb_events,
-)
-from arb.shell.polymarket_client import subscribe_command as polymarket_subscribe
+from arb.shell.polymarket_client import fetch_mlb_events
 from arb.shell.runtime import Runtime
 from arb.shell.store import DecisionStore, OrderStore
 from arb.state import State
-from arb.verification import ContractTerms, KalshiSeries, PolymarketMarket
+from arb.verification import KalshiSeries, PolymarketMarket
 
-__all__ = ["main", "planned_subscriptions", "propose_once"]
+__all__ = [
+    "main",
+    "planned_subscriptions",
+    "propose_once",
+    "series_rules_text",
+]
 
 logger = logging.getLogger("arb.collect")
 
 DATA_DIR = Path("data/live_orderbooks")
+
+#: Operator-extracted rulebook text, one file per series. See
+#: `series_rules_text` for why this is a directory and not a fetch.
+RULEBOOK_DIR = Path("data/rulebooks")
+
+MLB_SERIES_TICKER = "KXMLBGAME"
 
 #: Verified against both venues' current schedules (Aug 2026): Kalshi taker
 #: 0.07, Polymarket sports taker theta 0.05 - which is exactly the spec's
 #: worked example. Config, not constants; both venues changed rates this year.
 SPORTS_FEES = FeeSchedule(kalshi_rate=Decimal("0.07"), polymarket_rate=Decimal("0.05"))
 
-UNFETCHED = ContractTerms(
-    settlement_source=None,
-    settling_release=None,
-    settling_release_timestamp=None,
-    revisable=False,
-    void_rule=None,
-    postponement_rule=None,
-    overtime_rule=None,
-    threshold=None,
-    tie_break_rule=None,
-)
+UNFETCHED = empty_contract_terms()
 
 
 def collector_config() -> Config:
@@ -111,6 +107,7 @@ def propose_once(
     kalshi_markets: Iterable[dict[str, Any]],
     gamma_events: Iterable[dict[str, Any]],
     now_ms: int,
+    series_rules: str = "",
 ) -> int:
     """One propose cycle over already-fetched listings. Returns new candidates.
 
@@ -120,11 +117,14 @@ def propose_once(
     with the verbatim prose still on the review card.
     """
     created = 0
+    lifecycle = CandidateLifecycle(store, lambda: now_ms)
     for pairing in match_games(kalshi_markets, gamma_events):
         if store.get(pairing.pair_id) is not None:
             continue  # never overwrite - decisions must survive re-proposal
 
-        kalshi_text = _kalshi_rules_text(pairing, kalshi_markets)
+        kalshi_text = _kalshi_rules_text(
+            pairing, kalshi_markets, series_rules=series_rules
+        )
         kalshi_extract = extract_terms(kalshi_text, extractor) if kalshi_text else None
         poly_extract = (
             extract_terms(pairing.polymarket_description, extractor)
@@ -167,8 +167,8 @@ def propose_once(
             model_confidence=confidence,
             proposed_at_ms=now_ms,
         )
-        store.save(verify_candidate(candidate))
-        created += 1
+        if lifecycle.propose(candidate):
+            created += 1
 
     if created:
         logger.info("propose cycle added %d candidates", created)
@@ -189,15 +189,55 @@ def planned_subscriptions(
     )
 
 
-def _kalshi_rules_text(
-    pairing: GamePairing, markets: Iterable[dict[str, Any]]
+def series_rules_text(
+    series_ticker: str = MLB_SERIES_TICKER,
+    *,
+    rulebook_dir: Path | None = None,
 ) -> str:
+    """Kalshi's series-level rules: what REST exposes, plus the operator's own.
+
+    Two sources because the rulebook that actually settles a tie is published
+    as a PDF and this package reads no PDFs. `data/rulebooks/<SERIES>.txt` is
+    that seam: extract the rulebook once per series, drop the text in, and
+    every candidate proposed afterwards is verified against it. The file is
+    per series rather than per market because one rulebook governs every game
+    in the series - and it changes about as often as Kalshi files an
+    amendment, which is to say rarely.
+
+    An absent file is normal and silent. The candidate then stays unverifiable
+    on whatever terms only the rulebook states, which is the honest verdict.
+    """
+    directory = RULEBOOK_DIR if rulebook_dir is None else rulebook_dir
+    parts = [fetch_series_rules(series_ticker)]
+    local = directory / f"{series_ticker}.txt"
+    if local.exists():
+        parts.append(local.read_text(encoding="utf-8").strip())
+    return "\n\n".join(part for part in parts if part)
+
+
+def _kalshi_rules_text(
+    pairing: GamePairing,
+    markets: Iterable[dict[str, Any]],
+    *,
+    series_rules: str = "",
+) -> str:
+    """One market's rules prose: its own blurb, then the series rulebook.
+
+    The sections are labelled because they are about different things - the
+    blurb about this game, the rulebook about every game in the series - and
+    this text lands verbatim on the review card, where a reviewer deciding
+    real money needs to see which document said what.
+    """
+    blurb = ""
     for market in markets:
         if market.get("ticker") == pairing.kalshi_ticker:
             primary = str(market.get("rules_primary") or "")
             secondary = str(market.get("rules_secondary") or "")
-            return (primary + "\n\n" + secondary).strip()
-    return ""
+            blurb = (primary + "\n\n" + secondary).strip()
+            break
+    if not blurb or not series_rules:
+        return blurb
+    return f"MARKET RULES\n{blurb}\n\nSERIES RULEBOOK\n{series_rules}"
 
 
 # --------------------------------------------------------------------------
@@ -216,29 +256,44 @@ class _Shared:
 
 
 async def _run(store: CandidateStore, extractor: ExtractorConfig) -> None:
+    lifecycle = CandidateLifecycle(store, lambda: int(time.time() * 1000))
     runtime = Runtime(
         State(config=collector_config(), pair_registry=dict(store.registry())),
         decisions=DecisionStore(DATA_DIR / "decisions.sqlite"),
         orders=OrderStore(DATA_DIR / "orders.sqlite"),
         event_log=EventLog(DATA_DIR / "events.jsonl"),
+        candidate_lifecycle=lifecycle,
     )
     shared = _Shared(runtime=runtime, pipeline=IngestionPipeline(runtime))
+    kalshi_source = KalshiBookSource(
+        wanted=lambda: shared.kalshi_wanted,
+        key_id=os.environ["KALSHI_API_KEY_ID"],
+        private_key_pem=Path(
+            os.environ["KALSHI_PRIVATE_KEY_PATH"]
+        ).expanduser().read_bytes(),
+    )
+    polymarket_source = PolymarketBookSource(
+        wanted=lambda: shared.polymarket_wanted
+    )
 
     await asyncio.gather(
         _propose_loop(store, extractor),
         _reconcile_loop(store, shared),
         _timer_loop(shared),
-        _kalshi_ws_loop(shared),
-        _polymarket_ws_loop(shared),
+        feed_async(kalshi_source, shared.pipeline),
+        feed_async(polymarket_source, shared.pipeline),
     )
 
 
 async def _propose_loop(store: CandidateStore, extractor: ExtractorConfig) -> None:
     while True:
         try:
-            markets, events = await asyncio.gather(
+            # One rulebook fetch per cycle, not per market: the series
+            # rulebook is the same document for all ~15 of today's games.
+            markets, events, series_rules = await asyncio.gather(
                 asyncio.to_thread(fetch_mlb_markets),
                 asyncio.to_thread(fetch_mlb_events),
+                asyncio.to_thread(series_rules_text),
             )
             await asyncio.to_thread(
                 propose_once,
@@ -247,6 +302,7 @@ async def _propose_loop(store: CandidateStore, extractor: ExtractorConfig) -> No
                 kalshi_markets=markets,
                 gamma_events=events,
                 now_ms=int(time.time() * 1000),
+                series_rules=series_rules,
             )
         except Exception:
             logger.exception("propose cycle failed; retrying next interval")
@@ -276,99 +332,6 @@ async def _timer_loop(shared: _Shared) -> None:
     while True:
         shared.runtime.handle(Timer(int(time.time() * 1000)))
         await asyncio.sleep(1)
-
-
-async def _kalshi_ws_loop(shared: _Shared) -> None:
-    import websockets
-
-    key_id = os.environ["KALSHI_API_KEY_ID"]
-    pem = Path(os.environ["KALSHI_PRIVATE_KEY_PATH"]).expanduser().read_bytes()
-
-    while True:
-        subscribed: frozenset[str] = frozenset()
-        books: dict[str, dict[str, dict[int, int]]] = {}
-        try:
-            headers = kalshi_ws_headers(
-                key_id=key_id, private_key_pem=pem,
-                timestamp_ms=int(time.time() * 1000),
-            )
-            async with websockets.connect(
-                KALSHI_WS_URL, additional_headers=headers
-            ) as ws:
-                logger.info("kalshi websocket connected")
-                command_id = 1
-                while True:
-                    if shared.kalshi_wanted != subscribed:
-                        if shared.kalshi_wanted:
-                            await ws.send(
-                                kalshi_subscribe(
-                                    sorted(shared.kalshi_wanted), command_id
-                                )
-                            )
-                            command_id += 1
-                        subscribed = shared.kalshi_wanted
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=5)
-                    except asyncio.TimeoutError:
-                        continue
-                    frame = json.loads(raw)
-                    books, payload = apply_kalshi_message(books, frame)
-                    if payload is not None and payload[0] in subscribed:
-                        shared.pipeline.accept(
-                            BookMessage(
-                                venue="kalshi",
-                                contract_id=payload[0],
-                                payload=payload[1],
-                                received_time_ms=int(time.time() * 1000),
-                            )
-                        )
-        except Exception as error:
-            logger.warning("kalshi websocket dropped (%s); reconnecting in 5s", error)
-            await asyncio.sleep(5)
-
-
-async def _polymarket_ws_loop(shared: _Shared) -> None:
-    import websockets
-
-    while True:
-        try:
-            if not shared.polymarket_wanted:
-                await asyncio.sleep(5)
-                continue
-            subscribed = shared.polymarket_wanted
-            books: dict[str, dict[str, Any]] = {}
-            async with websockets.connect(POLYMARKET_WS_URL) as ws:
-                logger.info("polymarket websocket connected (%d tokens)", len(subscribed))
-                await ws.send(polymarket_subscribe(sorted(subscribed)))
-                while True:
-                    # The public market channel has no resubscribe command; a
-                    # changed token set reconnects with the new list.
-                    if shared.polymarket_wanted != subscribed:
-                        break
-                    try:
-                        raw = await asyncio.wait_for(ws.recv(), timeout=5)
-                    except asyncio.TimeoutError:
-                        continue
-                    parsed = json.loads(raw)
-                    frames = parsed if isinstance(parsed, list) else [parsed]
-                    for frame in frames:
-                        if not isinstance(frame, dict):
-                            continue
-                        books, payload = apply_polymarket_message(books, frame)
-                        if payload is not None and payload[0] in subscribed:
-                            shared.pipeline.accept(
-                                BookMessage(
-                                    venue="polymarket",
-                                    contract_id=payload[0],
-                                    payload=payload[1],
-                                    received_time_ms=int(time.time() * 1000),
-                                )
-                            )
-        except Exception as error:
-            logger.warning(
-                "polymarket websocket dropped (%s); reconnecting in 5s", error
-            )
-            await asyncio.sleep(5)
 
 
 def main() -> None:

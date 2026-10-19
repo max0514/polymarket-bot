@@ -66,6 +66,39 @@ class TestRoundTrip:
         assert restored.operator_note == "different box score feed"
         assert restored.decided_at_ms == 2_000
 
+    def test_the_verdict_survives(self, tmp_path: Path) -> None:
+        store = CandidateStore(tmp_path / "pairs.sqlite")
+        store.save(verify_candidate(proposed()))
+
+        restored = store.get("nfl-kc")
+
+        assert restored is not None
+        assert restored.verdict is not None
+        assert restored.verdict.verified is True
+        assert restored.verdict.failures == ()
+
+    def test_a_store_without_verdict_columns_migrates_in_place(
+        self, tmp_path: Path
+    ) -> None:
+        import sqlite3
+
+        path = tmp_path / "pairs.sqlite"
+        store = CandidateStore(path)
+        store.save(proposed())
+        conn = sqlite3.connect(path)
+        conn.executescript(
+            "ALTER TABLE pair_candidates DROP COLUMN rule_verified;"
+            "ALTER TABLE pair_candidates DROP COLUMN rule_failures;"
+        )
+        conn.commit()
+        conn.close()
+
+        restored = CandidateStore(path).get("nfl-kc")
+
+        assert restored is not None
+        assert restored.status is PairStatus.PROPOSED
+        assert restored.verdict is None
+
 
 class TestUpdates:
     def test_saving_the_same_pair_twice_updates_rather_than_duplicates(

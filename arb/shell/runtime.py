@@ -36,6 +36,7 @@ from arb.events import Event
 from arb.exits import ExitRecord
 from arb.reducer import step
 from arb.registry import PairCandidate, record_ground_truth
+from arb.shell.candidate_lifecycle import CandidateLifecycle
 from arb.settlement import SettlementRecord
 from arb.shell.event_log import EventLog
 from arb.shell.store import DecisionStore, OrderStore
@@ -85,6 +86,7 @@ class Runtime:
         orders: OrderStore | None = None,
         gateway: OrderGateway | None = None,
         candidates: MutableMapping[str, PairCandidate] | None = None,
+        candidate_lifecycle: CandidateLifecycle | None = None,
     ) -> None:
         self.state = state
         self._decisions = decisions
@@ -100,6 +102,7 @@ class Runtime:
         self.candidates: MutableMapping[str, PairCandidate] = (
             {} if candidates is None else candidates
         )
+        self._candidate_lifecycle = candidate_lifecycle
 
     @property
     def gateway(self) -> OrderGateway:
@@ -142,6 +145,14 @@ class Runtime:
 
     def _label(self, record: SettlementRecord) -> None:
         """Write post-settlement ground truth back onto the candidate."""
+        if self._candidate_lifecycle is not None:
+            try:
+                self._candidate_lifecycle.record_ground_truth(
+                    record.pair_id, settled_identically=not record.mismatch
+                )
+            except KeyError:
+                pass
+            return
         candidate = self.candidates.get(record.pair_id)
         if candidate is None:
             return
