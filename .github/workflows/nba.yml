@@ -1,13 +1,36 @@
 name: NBA paper test
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * 14-31 12 *'
+    - cron: '7,22,37,52 * 1-15 1 *'
+concurrency: nba-study
 permissions:
-  contents: read
+  contents: write
+  actions: write
 jobs:
   sample:
+    if: github.repository == 'max0514/polymarket-bot' && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: nba-results
+          path: results
       - run: python3 nba.py
+      - working-directory: results
+        run: |
+          git add README.md study.json observations.jsonl
+          git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Record NBA sample $(date -u -Iseconds)"
+          git push origin HEAD:nba-results
+      - name: Stop after final report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if grep -q '· Final ·' results/README.md; then
+            gh workflow disable nba.yml
+          fi
