@@ -21,6 +21,7 @@ jobs:
         with:
           ref: nba-results
           path: results
+      - run: python3 -m unittest test_nba
       - run: python3 nba.py
       - working-directory: results
         run: |

@@ -144,6 +144,9 @@ def run():
             print(json.dumps(dict(time=now.isoformat(),listed=len(events),quotes=rows)),file=log)
     study['updated']=now.isoformat()
     path.write_text(json.dumps(study,indent=2,sort_keys=True)+'\n')
+    fee_only = sum(D(r['edge'])+D('.20')>0
+                   for line in (root/'observations.jsonl').read_text().splitlines()
+                   for r in json.loads(line)['quotes'])
     settled = [t for t in trades.values() if 'pnl' in t]
     pnl = sum(D(t['pnl']) for t in settled)
     spent = sum(D(t['cost']) for t in settled)
@@ -162,6 +165,7 @@ def run():
 | Samples | {study['samples']} |
 | Unique games priced | {len(games)} |
 | Eligible two-leg quotes | {study['quotes']} |
+| Positive after fees alone | {fee_only} |
 | Positive after fees and slippage | {study['signals']} |
 | Confirmed paper trades | {len(trades)} |
 | Settled | {len(settled)} |
