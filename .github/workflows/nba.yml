@@ -12,7 +12,7 @@ jobs:
   sample:
     if: github.repository == 'max0514/polymarket-bot' && github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,10 +22,10 @@ jobs:
           ref: nba-results
           path: results
       - run: python3 -m unittest test_nba
-      - run: python3 nba.py
+      - run: TEST_SECONDS=15 python3 nba.py
       - working-directory: results
         run: |
-          git add README.md study.json observations.jsonl
+          git add README.md study.json signals.jsonl windows.jsonl
           git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Record NBA sample $(date -u -Iseconds)"
           git push origin HEAD:nba-results
       - name: Stop after final report
