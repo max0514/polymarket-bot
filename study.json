@@ -1,4 +1,5 @@
 {
+  "fee_only": 0,
   "games": [
     "KXNBAGAME-26DEC14ATLPHX",
     "KXNBAGAME-26DEC14BKNDET",
@@ -29,12 +30,14 @@
     "KXNBAGAME-26DEC17ATLDEN",
     "KXNBAGAME-26DEC17PORIND"
   ],
-  "quotes": 107,
-  "samples": 2,
+  "quotes": 319,
+  "samples": 15,
   "signals": 0,
   "skips": {
     "depth, price or freshness": 2
   },
+  "ticks": 15,
   "trades": {},
-  "updated": "2026-12-14T09:04:57.197842+00:00"
+  "updated": "2026-12-14T09:09:05.962235+00:00",
+  "valid": 13
 }
