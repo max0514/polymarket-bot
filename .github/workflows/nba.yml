@@ -22,7 +22,7 @@ jobs:
           ref: nba-results
           path: results
       - run: python3 -m unittest test_nba
-      - run: TEST_SECONDS=15 python3 nba.py
+      - run: TEST_SECONDS=1800 python3 nba.py
       - working-directory: results
         run: |
           git add README.md study.json signals.jsonl windows.jsonl

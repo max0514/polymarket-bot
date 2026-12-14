@@ -179,6 +179,8 @@ def run():
             try:
                 kb,pb=snapshot(pool,pairs)
                 stamp=time.time()
+                if stamp>=stop:
+                    break
                 if time.monotonic()-began>1:
                     raise TimeoutError('over one second')
                 rows=list(evaluate(pairs,kb,pb,stamp))
@@ -205,6 +207,8 @@ def run():
                     time.sleep(30)
                 elif ticks>=5 and valid==0:
                     break
+                else:
+                    time.sleep(1)
             deadline+=1
             if deadline<time.monotonic():
                 deadline=time.monotonic()+1
