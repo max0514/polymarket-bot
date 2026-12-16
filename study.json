@@ -46,18 +46,21 @@
     "KXNBAGAME-26DEC19LALDEN",
     "KXNBAGAME-26DEC19ORLATL",
     "KXNBAGAME-26DEC19PORCHA",
+    "KXNBAGAME-26DEC20HOUTOR",
     "KXNBAGAME-26DEC20INDLAC",
+    "KXNBAGAME-26DEC20PHXMEM",
+    "KXNBAGAME-26DEC20WASBKN",
     "KXNBAGAME-26DEC21PHICHA"
   ],
-  "quotes": 88462,
-  "samples": 7119,
+  "quotes": 113914,
+  "samples": 8912,
   "signals": 0,
   "skips": {
-    "TimeoutError": 10,
+    "TimeoutError": 11,
     "depth, price or freshness": 2
   },
-  "ticks": 7194,
+  "ticks": 8992,
   "trades": {},
-  "updated": "2026-12-16T14:13:14.368438+00:00",
-  "valid": 7117
+  "updated": "2026-12-16T22:27:03.764479+00:00",
+  "valid": 8910
 }
