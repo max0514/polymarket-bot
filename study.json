@@ -49,15 +49,15 @@
     "KXNBAGAME-26DEC20INDLAC",
     "KXNBAGAME-26DEC21PHICHA"
   ],
-  "quotes": 62862,
-  "samples": 5323,
+  "quotes": 88462,
+  "samples": 7119,
   "signals": 0,
   "skips": {
     "TimeoutError": 10,
     "depth, price or freshness": 2
   },
-  "ticks": 5394,
+  "ticks": 7194,
   "trades": {},
-  "updated": "2026-12-16T03:05:36.252566+00:00",
-  "valid": 5321
+  "updated": "2026-12-16T14:13:14.368438+00:00",
+  "valid": 7117
 }

@@ -1,15 +1,15 @@
 # NBA paper study
 
-2026-12-16T03:05:36.252566+00:00 · In progress · Ends 2027-01-14T09:10:00+00:00
+2026-12-16T14:13:14.368438+00:00 · In progress · Ends 2027-01-14T09:10:00+00:00
 
 Inconclusive. No settled paper trades.
 
 | Metric | Value |
 |---|---:|
-| One-second attempts | 5394 |
-| Ticks with eligible quotes | 5321 |
+| One-second attempts | 7194 |
+| Ticks with eligible quotes | 7117 |
 | Unique games priced | 47 |
-| Eligible two-leg quotes | 62862 |
+| Eligible two-leg quotes | 88462 |
 | Positive after fees alone | 0 |
 | Positive after fees and slippage | 0 |
 | Confirmed paper trades | 0 |
