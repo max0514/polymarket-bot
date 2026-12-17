@@ -1,5 +1,5 @@
 {
-  "fee_only": 0,
+  "fee_only": 1,
   "games": [
     "KXNBAGAME-26DEC14ATLPHX",
     "KXNBAGAME-26DEC14BKNDET",
@@ -46,21 +46,27 @@
     "KXNBAGAME-26DEC19LALDEN",
     "KXNBAGAME-26DEC19ORLATL",
     "KXNBAGAME-26DEC19PORCHA",
+    "KXNBAGAME-26DEC20DETBOS",
+    "KXNBAGAME-26DEC20GSWMIL",
     "KXNBAGAME-26DEC20HOUTOR",
     "KXNBAGAME-26DEC20INDLAC",
+    "KXNBAGAME-26DEC20OKCATL",
     "KXNBAGAME-26DEC20PHXMEM",
+    "KXNBAGAME-26DEC20SACMIA",
+    "KXNBAGAME-26DEC20SASNOP",
     "KXNBAGAME-26DEC20WASBKN",
-    "KXNBAGAME-26DEC21PHICHA"
+    "KXNBAGAME-26DEC21PHICHA",
+    "KXNBAGAME-26DEC21PHXMIN"
   ],
-  "quotes": 113914,
-  "samples": 8912,
+  "quotes": 143673,
+  "samples": 10694,
   "signals": 0,
   "skips": {
-    "TimeoutError": 11,
+    "TimeoutError": 17,
     "depth, price or freshness": 2
   },
-  "ticks": 8992,
+  "ticks": 10780,
   "trades": {},
-  "updated": "2026-12-16T22:27:03.764479+00:00",
-  "valid": 8910
+  "updated": "2026-12-17T02:43:10.270103+00:00",
+  "valid": 10692
 }
