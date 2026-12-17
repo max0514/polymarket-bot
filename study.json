@@ -58,17 +58,18 @@
     "KXNBAGAME-26DEC20WASBKN",
     "KXNBAGAME-26DEC21NYKCLE",
     "KXNBAGAME-26DEC21PHICHA",
-    "KXNBAGAME-26DEC21PHXMIN"
+    "KXNBAGAME-26DEC21PHXMIN",
+    "KXNBAGAME-26DEC21PORBKN"
   ],
-  "quotes": 190907,
-  "samples": 15724,
+  "quotes": 209955,
+  "samples": 17505,
   "signals": 0,
   "skips": {
     "TimeoutError": 21,
     "depth, price or freshness": 2
   },
-  "ticks": 16169,
+  "ticks": 17969,
   "trades": {},
-  "updated": "2026-12-17T20:18:39.836543+00:00",
-  "valid": 15722
+  "updated": "2026-12-17T23:39:07.087242+00:00",
+  "valid": 17503
 }
