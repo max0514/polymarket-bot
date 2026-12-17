@@ -60,15 +60,15 @@
     "KXNBAGAME-26DEC21PHICHA",
     "KXNBAGAME-26DEC21PHXMIN"
   ],
-  "quotes": 175042,
-  "samples": 13981,
+  "quotes": 190907,
+  "samples": 15724,
   "signals": 0,
   "skips": {
-    "TimeoutError": 20,
+    "TimeoutError": 21,
     "depth, price or freshness": 2
   },
-  "ticks": 14371,
+  "ticks": 16169,
   "trades": {},
-  "updated": "2026-12-17T15:50:40.556586+00:00",
-  "valid": 13979
+  "updated": "2026-12-17T20:18:39.836543+00:00",
+  "valid": 15722
 }
