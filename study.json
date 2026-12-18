@@ -56,20 +56,27 @@
     "KXNBAGAME-26DEC20SASNOP",
     "KXNBAGAME-26DEC20UTACLE",
     "KXNBAGAME-26DEC20WASBKN",
+    "KXNBAGAME-26DEC21CHIMIA",
+    "KXNBAGAME-26DEC21DENLAC",
+    "KXNBAGAME-26DEC21INDLAL",
+    "KXNBAGAME-26DEC21MEMNOP",
+    "KXNBAGAME-26DEC21MILSAS",
     "KXNBAGAME-26DEC21NYKCLE",
     "KXNBAGAME-26DEC21PHICHA",
     "KXNBAGAME-26DEC21PHXMIN",
-    "KXNBAGAME-26DEC21PORBKN"
+    "KXNBAGAME-26DEC21PORBKN",
+    "KXNBAGAME-26DEC21SACORL",
+    "KXNBAGAME-26DEC22DALGSW"
   ],
-  "quotes": 209955,
-  "samples": 17505,
+  "quotes": 230456,
+  "samples": 19296,
   "signals": 0,
   "skips": {
-    "TimeoutError": 21,
+    "TimeoutError": 24,
     "depth, price or freshness": 2
   },
-  "ticks": 17969,
+  "ticks": 19763,
   "trades": {},
-  "updated": "2026-12-17T23:39:07.087242+00:00",
-  "valid": 17503
+  "updated": "2026-12-18T02:58:58.711536+00:00",
+  "valid": 19294
 }
