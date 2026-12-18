@@ -68,15 +68,15 @@
     "KXNBAGAME-26DEC21SACORL",
     "KXNBAGAME-26DEC22DALGSW"
   ],
-  "quotes": 230456,
-  "samples": 19296,
+  "quotes": 249737,
+  "samples": 21013,
   "signals": 0,
   "skips": {
     "TimeoutError": 24,
     "depth, price or freshness": 2
   },
-  "ticks": 19763,
+  "ticks": 21563,
   "trades": {},
-  "updated": "2026-12-18T02:58:58.711536+00:00",
-  "valid": 19294
+  "updated": "2026-12-18T09:12:05.010792+00:00",
+  "valid": 21011
 }
