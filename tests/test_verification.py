@@ -14,10 +14,12 @@ from __future__ import annotations
 from dataclasses import replace
 
 from arb.verification import (
+    OPTIONAL_FIELDS,
     ContractTerms,
     Failure,
     KalshiSeries,
     PolymarketMarket,
+    optional_fields,
     verify,
 )
 
@@ -50,6 +52,11 @@ def market(**overrides: object) -> PolymarketMarket:
         resolution_source_url="https://polymarket.com/rules/0xabc",
         terms=replace(MATCHING_TERMS, **overrides),  # type: ignore[arg-type]
     )
+
+
+#: What a game-winner market states about a threshold and a release schedule:
+#: nothing, on either venue, however well its rules are read.
+GAME_SILENCE: dict[str, object] = {"settling_release": None, "threshold": None}
 
 
 class TestIdenticalTerms:
@@ -228,6 +235,85 @@ class TestRevisableReleases:
         )
 
         assert verdict.verified is True
+
+
+class TestCategoryScopedInapplicability:
+    """A term a category's markets cannot state must not reject the category.
+
+    An MLB game-winner market names no numeric threshold and keeps no release
+    schedule, so requiring both rejected every MLB pair ever proposed - a gate
+    that blocked everything while filtering nothing. The exemption is declared
+    per category and covers mutual silence only.
+    """
+
+    def test_sports_may_be_mutually_silent_on_threshold_and_release(self) -> None:
+        verdict = verify(
+            series(**GAME_SILENCE), market(**GAME_SILENCE), category="sports"
+        )
+
+        assert verdict.verified is True
+        assert verdict.failures == ()
+
+    def test_the_same_pair_without_a_category_still_rejects(self) -> None:
+        """Strictest by default: a caller that forgets to say which category
+        it is verifying rejects more, never less."""
+        verdict = verify(series(**GAME_SILENCE), market(**GAME_SILENCE))
+
+        assert verdict.verified is False
+        assert set(verdict.failures) == {
+            Failure.UNVERIFIABLE_SETTLING_RELEASE,
+            Failure.UNVERIFIABLE_THRESHOLD,
+        }
+
+    def test_an_unrecognised_category_gets_the_strictest_set(self) -> None:
+        """The exemption is earned by being named, not by going unnamed."""
+        verdict = verify(
+            series(**GAME_SILENCE),
+            market(**GAME_SILENCE),
+            category="underwater-hockey",
+        )
+
+        assert verdict.verified is False
+
+    def test_a_category_only_ever_subtracts_from_what_is_required(self) -> None:
+        assert optional_fields("sports") >= optional_fields()
+        assert optional_fields() == OPTIONAL_FIELDS
+
+    def test_sports_still_rejects_one_sided_silence_on_a_threshold(self) -> None:
+        """The exemption covers a fact the category cannot state. One venue
+        stating it proves the category can, so the other's silence is a real
+        difference in terms rather than an inapplicable field."""
+        verdict = verify(series(), market(threshold=None), category="sports")
+
+        assert verdict.verified is False
+        assert Failure.UNVERIFIABLE_THRESHOLD in verdict.failures
+
+    def test_sports_still_rejects_divergent_thresholds(self) -> None:
+        verdict = verify(
+            series(),
+            market(threshold="Team leading at full time"),
+            category="sports",
+        )
+
+        assert verdict.verified is False
+        assert Failure.DIVERGENT_THRESHOLD in verdict.failures
+
+    def test_sports_still_requires_the_terms_a_game_does_state(self) -> None:
+        """Two named fields, not a relaxation of the gate. A baseball market
+        does state a settlement source, a void policy and a postponement rule,
+        so mutual silence about those still rejects."""
+        silent = {
+            "settlement_source": None,
+            "void_rule": None,
+            "postponement_rule": None,
+        }
+        verdict = verify(series(**silent), market(**silent), category="sports")
+
+        assert set(verdict.failures) == {
+            Failure.UNVERIFIABLE_SETTLEMENT_SOURCE,
+            Failure.UNVERIFIABLE_VOID_RULE,
+            Failure.UNVERIFIABLE_POSTPONEMENT_RULE,
+        }
 
 
 class TestVerdictRecord:

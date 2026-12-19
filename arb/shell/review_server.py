@@ -5,10 +5,9 @@ contracts the same fact? This serves that decision and nothing else - a
 side-by-side diff of the two venues' terms, links to both source documents, and
 two buttons.
 
-Deliberately *not* offered: an override. The rule layer's verdict is final, so a
-pair it rejected has no approve button at all. A screen with "approve anyway" is
-where the discipline of a deterministic gate quietly dies, and the spec is
-explicit that severity judgements must not be made under time pressure.
+A rules-rejected Candidate has no normal approval button. The separately
+labelled override is deliberate and audited: the lifecycle module records every
+failure it overrules before the Pair enters the registry.
 
 Stdlib `http.server`, matching the dashboards already in `scripts/`. It binds
 to localhost by default: this thing approves what trades, and it has no
@@ -26,26 +25,13 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-from arb.registry import PairStatus, approve, reject, verify_candidate
 from arb.review import PairReview, TermRow, TermStatus, review_pair, review_queue
+from arb.shell.candidate_lifecycle import CandidateLifecycle
 from arb.shell.candidates import CandidateStore
 
 __all__ = ["build_handler", "build_parser", "main", "render_page"]
 
 DEFAULT_DB = Path("data/live_orderbooks/pair_candidates.sqlite")
-
-#: Statuses an operator may still act on. A rules-rejected pair is included:
-#: the operator can override the gate, and the override is recorded. Anything
-#: already decided by a person stays decided.
-_DECIDABLE = (
-    PairStatus.PROPOSED,
-    PairStatus.AWAITING_APPROVAL,
-    PairStatus.REJECTED_BY_RULES,
-)
-
-#: Statuses the sweep turns into operator rejections. Rules-rejected pairs are
-#: left out - they are already rejected, and by the rules, not the operator.
-_SWEEPABLE = (PairStatus.PROPOSED, PairStatus.AWAITING_APPROVAL)
 
 _STATUS_LABEL = {
     TermStatus.AGREES: "match",
@@ -78,7 +64,7 @@ def _render_card(view: PairReview, operator: str) -> str:
 
     if view.can_approve:
         controls = _CONTROLS.format(pair_id=html.escape(view.pair_id))
-    elif view.blocked_by_rules:
+    elif view.can_override:
         controls = _OVERRIDE.format(pair_id=html.escape(view.pair_id))
     else:
         controls = _DECIDED.format(
@@ -139,6 +125,7 @@ def build_handler(
     a decision timestamp that a test cannot control is a decision a test cannot
     assert on.
     """
+    lifecycle = CandidateLifecycle(store, clock)
 
     class ReviewHandler(BaseHTTPRequestHandler):
         server_version = "arb-review/1.0"
@@ -147,7 +134,7 @@ def build_handler(
             if urlparse(self.path).path not in ("/", "/index.html"):
                 self._send(HTTPStatus.NOT_FOUND, "not found", "text/plain")
                 return
-            page = render_page(list(review_queue(store.all())), operator)
+            page = render_page(list(review_queue(lifecycle.all())), operator)
             self._send(HTTPStatus.OK, page, "text/html; charset=utf-8")
 
         def do_POST(self) -> None:  # noqa: N802 - stdlib naming
@@ -161,52 +148,18 @@ def build_handler(
 
             form = self._read_form()
             pair_id = form.get("pair_id", [""])[0]
-            candidate = store.get(pair_id)
-            if candidate is None:
-                self._send(HTTPStatus.NOT_FOUND, "no such pair", "text/plain")
-                return
-
-            # An already-decided pair is refused outright. Re-verifying one
-            # would reset its status to awaiting-approval and let a stale
-            # browser tab silently overwrite a decision that was already made.
-            if candidate.status not in _DECIDABLE:
-                self._send(
-                    HTTPStatus.CONFLICT,
-                    f"{pair_id} is already {candidate.status.value}",
-                    "text/plain",
-                )
-                return
-
-            # Re-verified on submit, not trusted from the rendered page. The
-            # terms could have been re-fetched since the screen was drawn, and
-            # a stale browser tab must not be able to approve a pair the rules
-            # would now reject.
-            candidate = verify_candidate(candidate)
-            now = clock()
-
             try:
                 if path == "/approve":
-                    store.save(
-                        approve(
-                            candidate,
-                            operator=operator,
-                            at_ms=now,
-                            # An approve on a pair the rules rejected is an
-                            # override; approve() records what was overridden.
-                            override_rules=(
-                                candidate.status is PairStatus.REJECTED_BY_RULES
-                            ),
-                        )
-                    )
+                    lifecycle.approve(pair_id, operator=operator)
                 else:
-                    store.save(
-                        reject(
-                            candidate,
-                            operator=operator,
-                            at_ms=now,
-                            note=form.get("note", ["not the same pair"])[0],
-                        )
+                    lifecycle.reject(
+                        pair_id,
+                        operator=operator,
+                        note=form.get("note", ["not the same pair"])[0],
                     )
+            except KeyError:
+                self._send(HTTPStatus.NOT_FOUND, "no such pair", "text/plain")
+                return
             except ValueError as refused:
                 self._send(HTTPStatus.CONFLICT, str(refused), "text/plain")
                 return
@@ -217,18 +170,7 @@ def build_handler(
 
         def _sweep(self) -> None:
             """Not pressing the button means rejected - this makes it so."""
-            now = clock()
-            for candidate in store.all():
-                if candidate.status not in _SWEEPABLE:
-                    continue
-                store.save(
-                    reject(
-                        verify_candidate(candidate),
-                        operator=operator,
-                        at_ms=now,
-                        note="not approved",
-                    )
-                )
+            lifecycle.reject_unapproved(operator=operator)
             self.send_response(HTTPStatus.SEE_OTHER)
             self.send_header("Location", "/")
             self.end_headers()

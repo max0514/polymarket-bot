@@ -1,8 +1,8 @@
 """The review screen, driven over HTTP.
 
 Shell code, so this is a handful of integration checks rather than exhaustive
-coverage. What is worth checking is the behaviour that protects money: the
-screen offers no override, and a decision reaches the store.
+coverage. What is worth checking is the behaviour that protects money: normal
+approval and audited override remain distinct, and a decision reaches storage.
 
 Driven through a real socket rather than by calling handler methods, because
 the thing being tested is what an operator's browser can and cannot do.

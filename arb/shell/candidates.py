@@ -17,14 +17,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable, Collection
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator, Mapping
 
+from arb.contract_terms import (
+    ContractTerms,
+    terms_from_mapping,
+    terms_to_mapping,
+)
 from arb.domain import MatchedPair
 from arb.registry import PairCandidate, PairStatus, registry_from
-from arb.verification import ContractTerms, KalshiSeries, PolymarketMarket
+from arb.verification import Failure, KalshiSeries, PolymarketMarket, Verdict
 
 __all__ = ["CandidateStore"]
 
@@ -36,6 +42,8 @@ CREATE TABLE IF NOT EXISTS pair_candidates (
     model_confidence TEXT NOT NULL,
     proposed_at_ms INTEGER NOT NULL,
     status TEXT NOT NULL,
+    rule_verified INTEGER,
+    rule_failures TEXT NOT NULL DEFAULT '',
     kalshi_ticker TEXT NOT NULL,
     kalshi_title TEXT NOT NULL,
     kalshi_url TEXT NOT NULL,
@@ -56,15 +64,31 @@ CREATE TABLE IF NOT EXISTS pair_candidates (
 CREATE INDEX IF NOT EXISTS idx_candidates_status ON pair_candidates(status);
 """
 
-_TERM_FIELDS = (
-    "settlement_source",
-    "settling_release",
-    "settling_release_timestamp",
-    "void_rule",
-    "postponement_rule",
-    "overtime_rule",
-    "threshold",
-    "tie_break_rule",
+_COLUMNS = (
+    "pair_id",
+    "category",
+    "settlement_date",
+    "model_confidence",
+    "proposed_at_ms",
+    "status",
+    "rule_verified",
+    "rule_failures",
+    "kalshi_ticker",
+    "kalshi_title",
+    "kalshi_url",
+    "kalshi_terms",
+    "polymarket_id",
+    "polymarket_question",
+    "polymarket_url",
+    "polymarket_terms",
+    "kalshi_resolution_text",
+    "polymarket_resolution_text",
+    "kalshi_event_url",
+    "polymarket_event_url",
+    "operator",
+    "operator_note",
+    "decided_at_ms",
+    "settled_identically",
 )
 
 
@@ -85,6 +109,10 @@ class CandidateStore:
                 "polymarket_event_url",
             ):
                 _ensure_column(conn, column)
+            _ensure_column(conn, "rule_verified", "INTEGER")
+            _ensure_column(
+                conn, "rule_failures", "TEXT NOT NULL DEFAULT ''"
+            )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -99,45 +127,53 @@ class CandidateStore:
     def save(self, candidate: PairCandidate) -> None:
         """Insert or replace. A candidate has one row for its whole life."""
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO pair_candidates (
-                    pair_id, category, settlement_date, model_confidence,
-                    proposed_at_ms, status,
-                    kalshi_ticker, kalshi_title, kalshi_url, kalshi_terms,
-                    polymarket_id, polymarket_question, polymarket_url,
-                    polymarket_terms,
-                    kalshi_resolution_text, polymarket_resolution_text,
-                    kalshi_event_url, polymarket_event_url,
-                    operator, operator_note, decided_at_ms, settled_identically
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+            _insert(conn, candidate, "OR REPLACE")
+
+    def add(self, candidate: PairCandidate) -> bool:
+        """Insert once so re-proposal cannot overwrite a decision."""
+        with self._connect() as conn:
+            cursor = _insert(conn, candidate, "OR IGNORE")
+            return cursor.rowcount == 1
+
+    def change(
+        self,
+        pair_id: str,
+        expected: Collection[PairStatus],
+        transform: Callable[[PairCandidate], PairCandidate],
+    ) -> PairCandidate:
+        """Apply one status-aware transition and reject stale callers."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM pair_candidates WHERE pair_id = ?", (pair_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"unknown candidate {pair_id}")
+            current = _from_row(row)
+            if current.status not in expected:
+                choices = ", ".join(
+                    sorted(status.value for status in expected)
+                )
+                raise ValueError(
+                    f"candidate {pair_id} changed to {current.status.value}; "
+                    f"expected one of {choices}"
+                )
+            changed = transform(current)
+            assignments = ", ".join(
+                f"{column} = ?" for column in _COLUMNS[1:]
+            )
+            cursor = conn.execute(
+                f"UPDATE pair_candidates SET {assignments} "
+                "WHERE pair_id = ? AND status = ?",
                 (
-                    candidate.pair_id,
-                    candidate.category,
-                    candidate.settlement_date,
-                    str(candidate.model_confidence),
-                    candidate.proposed_at_ms,
-                    candidate.status.value,
-                    candidate.kalshi.series_ticker,
-                    candidate.kalshi.title,
-                    candidate.kalshi.contract_terms_url,
-                    _terms_to_json(candidate.kalshi.terms),
-                    candidate.polymarket.condition_id,
-                    candidate.polymarket.question,
-                    candidate.polymarket.resolution_source_url,
-                    _terms_to_json(candidate.polymarket.terms),
-                    candidate.kalshi.resolution_text,
-                    candidate.polymarket.resolution_text,
-                    candidate.kalshi.event_url,
-                    candidate.polymarket.event_url,
-                    candidate.operator,
-                    candidate.operator_note,
-                    candidate.decided_at_ms,
-                    _flag(candidate.settled_identically),
+                    *_candidate_values(changed)[1:],
+                    pair_id,
+                    current.status.value,
                 ),
             )
+            if cursor.rowcount != 1:
+                raise ValueError(f"candidate {pair_id} changed concurrently")
+        return changed
 
     def get(self, pair_id: str) -> PairCandidate | None:
         with self._connect() as conn:
@@ -160,16 +196,52 @@ class CandidateStore:
 
 
 def _terms_to_json(terms: ContractTerms) -> str:
-    payload: dict[str, Any] = {field: getattr(terms, field) for field in _TERM_FIELDS}
-    payload["revisable"] = terms.revisable
-    return json.dumps(payload, sort_keys=True)
+    return json.dumps(terms_to_mapping(terms), sort_keys=True)
 
 
 def _terms_from_json(raw: str) -> ContractTerms:
-    payload = json.loads(raw)
-    return ContractTerms(
-        revisable=bool(payload["revisable"]),
-        **{field: payload.get(field) for field in _TERM_FIELDS},
+    payload: dict[str, Any] = json.loads(raw)
+    return terms_from_mapping(payload)
+
+
+def _insert(
+    conn: sqlite3.Connection, candidate: PairCandidate, conflict: str
+) -> sqlite3.Cursor:
+    columns = ", ".join(_COLUMNS)
+    placeholders = ", ".join("?" for _ in _COLUMNS)
+    return conn.execute(
+        f"INSERT {conflict} INTO pair_candidates ({columns}) "
+        f"VALUES ({placeholders})",
+        _candidate_values(candidate),
+    )
+
+
+def _candidate_values(candidate: PairCandidate) -> tuple[Any, ...]:
+    return (
+        candidate.pair_id,
+        candidate.category,
+        candidate.settlement_date,
+        str(candidate.model_confidence),
+        candidate.proposed_at_ms,
+        candidate.status.value,
+        _verdict_flag(candidate.verdict),
+        _verdict_failures(candidate.verdict),
+        candidate.kalshi.series_ticker,
+        candidate.kalshi.title,
+        candidate.kalshi.contract_terms_url,
+        _terms_to_json(candidate.kalshi.terms),
+        candidate.polymarket.condition_id,
+        candidate.polymarket.question,
+        candidate.polymarket.resolution_source_url,
+        _terms_to_json(candidate.polymarket.terms),
+        candidate.kalshi.resolution_text,
+        candidate.polymarket.resolution_text,
+        candidate.kalshi.event_url,
+        candidate.polymarket.event_url,
+        candidate.operator,
+        candidate.operator_note,
+        candidate.decided_at_ms,
+        _flag(candidate.settled_identically),
     )
 
 
@@ -197,6 +269,7 @@ def _from_row(row: sqlite3.Row) -> PairCandidate:
         model_confidence=Decimal(row["model_confidence"]),
         proposed_at_ms=row["proposed_at_ms"],
         status=PairStatus(row["status"]),
+        verdict=_verdict_from_row(row),
         operator=row["operator"],
         operator_note=row["operator_note"],
         decided_at_ms=row["decided_at_ms"],
@@ -204,13 +277,17 @@ def _from_row(row: sqlite3.Row) -> PairCandidate:
     )
 
 
-def _ensure_column(conn: sqlite3.Connection, column: str) -> None:
+def _ensure_column(
+    conn: sqlite3.Connection,
+    column: str,
+    definition: str = "TEXT NOT NULL DEFAULT ''",
+) -> None:
     present = {
         row["name"] for row in conn.execute("PRAGMA table_info(pair_candidates)")
     }
     if column not in present:
         conn.execute(
-            f"ALTER TABLE pair_candidates ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+            f"ALTER TABLE pair_candidates ADD COLUMN {column} {definition}"
         )
 
 
@@ -220,3 +297,22 @@ def _flag(value: bool | None) -> int | None:
 
 def _unflag(value: int | None) -> bool | None:
     return None if value is None else bool(value)
+
+
+def _verdict_flag(verdict: Verdict | None) -> int | None:
+    return None if verdict is None else int(verdict.verified)
+
+
+def _verdict_failures(verdict: Verdict | None) -> str:
+    if verdict is None:
+        return ""
+    return ",".join(failure.value for failure in verdict.failures)
+
+
+def _verdict_from_row(row: sqlite3.Row) -> Verdict | None:
+    flag = row["rule_verified"]
+    if flag is None:
+        return None
+    raw = str(row["rule_failures"] or "")
+    failures = tuple(Failure(value) for value in raw.split(",") if value)
+    return Verdict(verified=bool(flag), failures=failures)

@@ -20,9 +20,12 @@ from decimal import Decimal
 import pytest
 
 from arb.shell.kalshi_client import (
+    KALSHI_API_BASE,
     BookState as KalshiBooks,
+    _SERIES_RULES_FIELDS,
     apply_kalshi_message,
     fetch_mlb_markets,
+    fetch_series_rules,
     kalshi_auth_headers,
 )
 from arb.shell.normalise import kalshi_snapshot, polymarket_snapshot
@@ -305,3 +308,110 @@ class TestGammaRestLive:
             sample = events[0]
             assert "slug" in sample
             assert "markets" in sample
+
+
+class _SeriesResponse:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_SeriesResponse":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+#: Shaped on the live KXMLBGAME payload: a list of `{name, url}` sources, the
+#: two document links, and fields that are not settlement facts.
+SERIES_PAYLOAD = {
+    "series": {
+        "ticker": "KXMLBGAME",
+        "settlement_sources": [
+            {"name": "Major League Baseball", "url": "https://www.mlb.com"},
+            {"name": "ESPN"},
+        ],
+        "contract_terms_url": (
+            "https://assets.kalshi.com/contract_terms/BASEBALLGAMEWIN.pdf"
+        ),
+        "contract_url": (
+            "https://assets.kalshi.com/regulatory/"
+            "product-certifications/BASEBALLGAMEWIN.pdf"
+        ),
+        "frequency": "custom",
+        "fee_multiplier": 0.5,
+    }
+}
+
+
+class TestKalshiSeriesRules:
+    """The series rulebook: the document the per-market blurb leaves out."""
+
+    def test_it_harvests_prose_and_flattens_settlement_sources(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        requested: list[str] = []
+
+        def fake_urlopen(url: str, timeout: float) -> _SeriesResponse:
+            requested.append(url)
+            return _SeriesResponse(json.dumps(SERIES_PAYLOAD).encode("utf-8"))
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+        rules = fetch_series_rules("KXMLBGAME")
+
+        assert requested == [f"{KALSHI_API_BASE}/series/KXMLBGAME"]
+        assert "Major League Baseball - https://www.mlb.com" in rules
+        assert "ESPN" in rules
+        assert "contract_terms/BASEBALLGAMEWIN.pdf" in rules
+        assert "custom" not in rules  # not a settlement fact; not harvested
+        assert "0.5" not in rules
+
+    def test_an_unreachable_rulebook_is_empty_rather_than_an_exception(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Fails soft deliberately. A rulebook we could not read leaves the
+        candidate unverifiable - the honest verdict - where a raised error
+        would abort the propose cycle for every other pair in it."""
+
+        def fake_urlopen(url: str, timeout: float) -> _SeriesResponse:
+            raise urllib.error.URLError("rulebook down")
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+        assert fetch_series_rules("KXMLBGAME") == ""
+
+    def test_a_payload_without_a_series_object_is_empty(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_urlopen(url: str, timeout: float) -> _SeriesResponse:
+            return _SeriesResponse(b'{"error": "not found"}')
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+        assert fetch_series_rules("NOPE") == ""
+
+    def test_the_live_series_payload_carries_a_field_we_harvest(self) -> None:
+        """Where a field rename would surface.
+
+        `_SERIES_RULES_FIELDS` names fields on Kalshi's series payload, and a
+        rename there is silent: the settlement sources stop reaching the
+        extractor and pairs quietly go back to failing on them. The names were
+        confirmed live on 2026-10-19; this is what catches the next rename. It
+        skips when offline and prints the real key list when it fails.
+        """
+        url = f"{KALSHI_API_BASE}/series/KXMLBGAME"
+        try:
+            with urllib.request.urlopen(url, timeout=15) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except (urllib.error.URLError, OSError) as error:
+            pytest.skip(f"kalshi API unreachable: {error}")
+
+        series = payload.get("series") or {}
+        assert series.get("ticker") == "KXMLBGAME"
+        assert any(series.get(field) for field in _SERIES_RULES_FIELDS), (
+            "no harvested field in the live series payload; its keys are "
+            f"{sorted(series)}"
+        )

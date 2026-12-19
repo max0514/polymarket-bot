@@ -31,21 +31,14 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from arb.verification import ContractTerms
+from arb.contract_terms import ContractTerms, TERM_FIELDS, terms_from_mapping
 
 __all__ = ["ExtractedTerms", "ExtractorConfig", "extract_terms"]
 
 logger = logging.getLogger(__name__)
 
-_TERM_FIELDS = (
-    "settlement_source",
-    "settling_release",
-    "settling_release_timestamp",
-    "void_rule",
-    "postponement_rule",
-    "overtime_rule",
-    "threshold",
-    "tie_break_rule",
+_TERM_SHAPE = ",\n".join(
+    f'    "{field}": string or null' for field in TERM_FIELDS
 )
 
 _PROMPT = """You extract settlement terms from one prediction-market rules text.
@@ -53,15 +46,8 @@ _PROMPT = """You extract settlement terms from one prediction-market rules text.
 Return ONLY a JSON object, no prose, with this exact shape:
 {
   "terms": {
-    "settlement_source": string or null,
-    "settling_release": string or null,
-    "settling_release_timestamp": string or null,
-    "revisable": boolean,
-    "void_rule": string or null,
-    "postponement_rule": string or null,
-    "overtime_rule": string or null,
-    "threshold": string or null,
-    "tie_break_rule": string or null
+%s,
+    "revisable": boolean
   },
   "evidence": { "<field name>": "<verbatim quote from the text>" },
   "confidence": number between 0 and 1
@@ -75,7 +61,7 @@ Rules:
 - Confidence reflects how cleanly the text stated what you extracted.
 
 TEXT:
-"""
+""" % _TERM_SHAPE
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +103,7 @@ def extract_terms(text: str, config: ExtractorConfig) -> ExtractedTerms | None:
 
     # The hallucination guard: a field lives only on verbatim evidence.
     kept: dict[str, Any] = {}
-    for field in _TERM_FIELDS:
+    for field in TERM_FIELDS:
         value = raw_terms.get(field)
         if value is None:
             kept[field] = None
@@ -130,7 +116,9 @@ def extract_terms(text: str, config: ExtractorConfig) -> ExtractedTerms | None:
         kept[field] = str(value)
 
     return ExtractedTerms(
-        terms=ContractTerms(revisable=bool(raw_terms.get("revisable", False)), **kept),
+        terms=terms_from_mapping(
+            {**kept, "revisable": bool(raw_terms.get("revisable", False))}
+        ),
         confidence=confidence,
         evidence=evidence,
     )

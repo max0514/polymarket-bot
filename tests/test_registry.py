@@ -1,9 +1,9 @@
 """The Pair Registry and the approval workflow.
 
 Three stages, on their own clock, outside the reducer: the model **proposes**,
-deterministic rules **verify**, the operator **approves** once. The model is a
-generator with no authority - it cannot promote its own candidate past the rule
-layer, and the operator never sees one the rules rejected.
+deterministic rules **verify**, the operator **approves** once. The model has no
+authority; an operator override is separate from normal approval and records
+the exact rule failures it overruled.
 
 The workflow also builds the calibration dataset: model confidence, rule
 verdict, and operator decision recorded together. The spec is emphatic that

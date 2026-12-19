@@ -1,20 +1,16 @@
 """Ingestion: venue books to `BookUpdate` events.
 
-A `BookSource` yields raw `(venue, contract_id, payload, received_time_ms)`
-tuples from wherever books come from. `IngestionPipeline` normalises them,
-drops anything outside the target universe, and hands `BookUpdate` events to
-the runtime.
-
-The source is a seam for a reason. Books arrive over a venue websocket in
-production, from a recorded log in a backtest, and from a fixture in a test,
-and none of that should be visible to anything downstream of this module.
+A synchronous `BookSource` supplies finite recorded batches.
+`IngestionPipeline` normalises their messages, drops anything outside the
+target universe, and hands `BookUpdate` events to the runtime. Live sessions
+use the asynchronous source seam in `arb.shell.live_books`.
 
 **Subscription, not polling.** The spec requires book updates by subscription
 so that freshness does not degrade as the pair count grows - a poller's
 round-trip time is a function of how many markets it is watching, which is
 exactly the wrong dependency for a system whose Skew gate rejects stale books.
-A `BookSource` is therefore modelled as a stream that pushes, not a function
-that is called on a timer.
+Live book sources are therefore modelled as streams that push, not functions
+called on a timer.
 """
 
 from __future__ import annotations
@@ -42,7 +38,7 @@ class BookMessage:
 
 
 class BookSource(Protocol):
-    """A stream of raw books. Implementations subscribe; they do not poll."""
+    """A finite synchronous stream used for recorded batches."""
 
     def __iter__(self) -> Iterator[BookMessage]: ...
 

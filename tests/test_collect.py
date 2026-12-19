@@ -16,8 +16,13 @@ import pytest
 
 from arb.registry import PairStatus, approve, verify_candidate
 from arb.shell.candidates import CandidateStore
-from arb.shell.collect import planned_subscriptions, propose_once
+from arb.shell.collect import (
+    planned_subscriptions,
+    propose_once,
+    series_rules_text,
+)
 from arb.shell.extract import ExtractorConfig
+from arb.verification import Failure
 from tests.test_extract import _FakeLLM
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -258,3 +263,159 @@ class TestSubscriptionPlanning:
         kalshi, polymarket = planned_subscriptions(store.registry())
         assert kalshi == frozenset({"KXMLBGAME-26AUG082010LADAZ-LAD"})
         assert polymarket == frozenset({"22222222222222222222"})
+
+
+#: Kalshi's tie clause as it reads in the series rulebook - the sentence the
+#: per-market blurb leaves out, and the reason every MLB pair was rejected for
+#: a divergence that did not exist.
+RULEBOOK = (
+    "If the runs credited to each team are equal at the conclusion of the "
+    "game, each team strike will resolve to $0.50, so the market will "
+    "resolve 50-50."
+)
+
+
+def kalshi_tie_payload() -> str:
+    """A model that reads a tie rule and quotes the rulebook as its evidence."""
+    return json.dumps(
+        {
+            "terms": {**_TERMS, "tie_break_rule": "resolve 50-50"},
+            "evidence": {
+                **_KALSHI_EVIDENCE,
+                "tie_break_rule": "the market will resolve 50-50",
+            },
+            "confidence": 0.9,
+        }
+    )
+
+
+def poly_tie_payload() -> str:
+    """The same reading, quoting Polymarket's own description."""
+    return json.dumps(
+        {
+            "terms": {**_TERMS, "tie_break_rule": "resolve 50-50"},
+            "evidence": {
+                **_POLY_EVIDENCE,
+                "tie_break_rule": "this market will resolve 50-50",
+            },
+            "confidence": 0.8,
+        }
+    )
+
+
+class TestSeriesRulebookReachesTheExtractor:
+    """The fix for the asymmetry that rejected every real MLB pair.
+
+    Polymarket states its tie rule in the market description. Kalshi states
+    its own in the series rulebook, which the per-market blurb omits - so
+    feeding only the blurb left Kalshi permanently silent about ties and every
+    pair failed `unverifiable_tie_break_rule`: a divergence that was never
+    there. The two tests below are the same scripted model output over the
+    same listings, differing only in whether the rulebook was supplied.
+    """
+
+    def queue(self, fake: _FakeLLM) -> None:
+        for _ in range(4):
+            fake.queue_content(kalshi_tie_payload())
+            fake.queue_content(poly_tie_payload())
+
+    def propose(
+        self, store: CandidateStore, fake: _FakeLLM, *, series_rules: str = ""
+    ) -> None:
+        propose_once(
+            store,
+            ExtractorConfig(base_url=fake.base_url, model="m", timeout_s=5),
+            kalshi_markets=KALSHI_MARKETS,
+            gamma_events=GAMMA_EVENTS,
+            now_ms=1_754_500_000_000,
+            series_rules=series_rules,
+        )
+
+    def test_without_the_rulebook_kalshi_stays_silent_and_the_pair_rejects(
+        self, tmp_path: Path, llm: _FakeLLM
+    ) -> None:
+        """The hallucination guard doing its job: the model claimed a tie rule,
+        nothing in the blurb states it, so the field drops to unstated."""
+        store = CandidateStore(tmp_path / "pairs.sqlite")
+        self.queue(llm)
+
+        self.propose(store, llm)
+
+        candidate = store.get("kxmlbgame-26aug082010ladaz-lad")
+        assert candidate is not None
+        assert candidate.kalshi.terms.tie_break_rule is None
+        assert candidate.polymarket.terms.tie_break_rule == "resolve 50-50"
+        assert candidate.status is PairStatus.REJECTED_BY_RULES
+        assert candidate.verdict is not None
+        assert Failure.UNVERIFIABLE_TIE_BREAK_RULE in candidate.verdict.failures
+
+    def test_with_the_rulebook_both_sides_state_it_and_the_pair_verifies(
+        self, tmp_path: Path, llm: _FakeLLM
+    ) -> None:
+        store = CandidateStore(tmp_path / "pairs.sqlite")
+        self.queue(llm)
+
+        self.propose(store, llm, series_rules=RULEBOOK)
+
+        candidate = store.get("kxmlbgame-26aug082010ladaz-lad")
+        assert candidate is not None
+        assert candidate.kalshi.terms.tie_break_rule == "resolve 50-50"
+        assert candidate.status is PairStatus.AWAITING_APPROVAL
+
+    def test_the_rulebook_goes_to_kalshi_only_and_lands_on_the_review_card(
+        self, tmp_path: Path, llm: _FakeLLM
+    ) -> None:
+        """Independence survives the change: the rulebook is one venue's
+        document, so only that venue's extraction call may see it. A model
+        shown both texts harmonises them and verification compares the model
+        with itself."""
+        store = CandidateStore(tmp_path / "pairs.sqlite")
+        self.queue(llm)
+
+        self.propose(store, llm, series_rules=RULEBOOK)
+
+        kalshi_prompt = llm.requests[0]["messages"][0]["content"]
+        poly_prompt = llm.requests[1]["messages"][0]["content"]
+        assert "SERIES RULEBOOK" in kalshi_prompt
+        assert RULEBOOK in kalshi_prompt
+        assert RULEBOOK not in poly_prompt
+
+        candidate = store.get("kxmlbgame-26aug082010ladaz-lad")
+        assert candidate is not None
+        assert "MARKET RULES" in candidate.kalshi.resolution_text
+        assert RULEBOOK in candidate.kalshi.resolution_text
+
+
+class TestSeriesRulesText:
+    """Two sources: what REST exposes, plus the operator's extracted PDF."""
+
+    def test_the_operators_rulebook_file_is_appended(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "arb.shell.collect.fetch_series_rules", lambda ticker: "from REST"
+        )
+        (tmp_path / "KXMLBGAME.txt").write_text("from the PDF\n")
+
+        text = series_rules_text("KXMLBGAME", rulebook_dir=tmp_path)
+
+        assert text == "from REST\n\nfrom the PDF"
+
+    def test_an_absent_rulebook_file_is_silent(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "arb.shell.collect.fetch_series_rules", lambda ticker: "from REST"
+        )
+
+        assert series_rules_text("KXMLBGAME", rulebook_dir=tmp_path) == "from REST"
+
+    def test_a_silent_rest_payload_leaves_only_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "arb.shell.collect.fetch_series_rules", lambda ticker: ""
+        )
+        (tmp_path / "KXMLBGAME.txt").write_text("from the PDF")
+
+        assert series_rules_text("KXMLBGAME", rulebook_dir=tmp_path) == "from the PDF"
