@@ -67,18 +67,20 @@
     "KXNBAGAME-26DEC21PORBKN",
     "KXNBAGAME-26DEC21SACORL",
     "KXNBAGAME-26DEC22DALGSW",
+    "KXNBAGAME-26DEC22DETOKC",
     "KXNBAGAME-26DEC23HOUPHI",
+    "KXNBAGAME-26DEC23PORBOS",
     "KXNBAGAME-26DEC23UTANYK"
   ],
-  "quotes": 327888,
-  "samples": 26360,
+  "quotes": 355228,
+  "samples": 28160,
   "signals": 0,
   "skips": {
     "TimeoutError": 29,
     "depth, price or freshness": 2
   },
-  "ticks": 26948,
+  "ticks": 28748,
   "trades": {},
-  "updated": "2026-12-19T00:03:08.062727+00:00",
-  "valid": 26358
+  "updated": "2026-12-19T03:04:10.696269+00:00",
+  "valid": 28158
 }
